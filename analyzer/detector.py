@@ -9,7 +9,7 @@ def detect_threats(
     correlation_threshold=3,
     window_minutes=10
 ):
-    """Detect suspicious SSH authentication patterns."""
+    """Detect suspicious authentication patterns."""
 
     if failed_threshold < 1 or correlation_threshold < 1:
         raise ValueError("Detection thresholds must be positive.")
@@ -39,10 +39,13 @@ def detect_threats(
         source_ip = event["source_ip"]
         event_type = event["event_type"]
 
-        # Rule 1: Failed SSH login monitoring
+        service = "Windows" if event.get("platform") == "Windows" else "SSH"
+        key = (service, source_ip)
+
+        # Rule 1: Repeated failed logins
         if event_type == "failed_login":
 
-            attempts = failed_by_ip[source_ip]
+            attempts = failed_by_ip[key]
 
             while (
                 attempts
@@ -54,12 +57,12 @@ def detect_threats(
 
             if len(attempts) >= failed_threshold:
 
-                alert = active_brute_alerts.get(source_ip)
+                alert = active_brute_alerts.get(key)
 
                 if alert is None:
 
                     alert = {
-                        "title": "Possible SSH Brute-Force Activity",
+                        "title": f"Possible {service} Brute-Force Activity",
                         "severity": "High",
                         "source_ip": source_ip,
                         "timestamp": timestamp,
@@ -68,24 +71,24 @@ def detect_threats(
                     }
 
                     alerts.append(alert)
-                    active_brute_alerts[source_ip] = alert
+                    active_brute_alerts[key] = alert
 
                 # Update the alert with the latest attempt count
                 alert["evidence_count"] = len(attempts)
 
                 alert["description"] = (
-                    f"{len(attempts)} failed SSH logins "
+                    f"{len(attempts)} failed {service} logins "
                     f"within {window_minutes} minutes."
                 )
 
             else:
                 # Allow a new alert if another burst occurs later
-                active_brute_alerts.pop(source_ip, None)
+                active_brute_alerts.pop(key, None)
 
         # Rule 2: Successful login after repeated failures
         elif event_type == "successful_login":
 
-            attempts = failed_by_ip[source_ip]
+            attempts = failed_by_ip[key]
 
             while (
                 attempts

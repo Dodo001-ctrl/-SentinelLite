@@ -1,3 +1,4 @@
+
 from datetime import datetime
 from collections import Counter
 from html import escape
@@ -80,7 +81,9 @@ def generate_html_report(
         event_rows.append(f"""
         <tr>
             <td>{safe(format_timestamp(event.get('timestamp')))}</td>
-            <td>{safe(event.get('event_type'))}</td>
+            <td>{safe(event.get('event_type'))}<br>
+                {safe(event.get('platform'))} {safe(event.get('event_id') or '')}<br>
+                {safe(event.get('process'))}</td>
             <td>{safe(event.get('username'))}</td>
             <td>{safe(event.get('source_ip'))}</td>
             <td>{safe(event.get('hostname'))}</td>
@@ -338,7 +341,7 @@ Source File: {safe(source_name)}<br>
 
 Report Generated: {safe(format_timestamp(generated_at))}<br>
 
-Report Type: SSH Authentication Log Analysis
+Report Type: System and Authentication Event Analysis
 
 </div>
 
@@ -404,7 +407,7 @@ Report Type: SSH Authentication Log Analysis
 
 <section class="event-section">
 
-<h2>4. Authentication Event Details</h2>
+<h2>4. Event Details</h2>
 
 <table class="event-table">
 

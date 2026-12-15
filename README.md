@@ -1,170 +1,171 @@
 # SentinelLite
 
-**SOC Log Analyzer & Threat Detection Dashboard**
+**SOC log analyzer and threat detection dashboard for Linux and Windows**
 
-SentinelLite is a Python-based project for parsing Linux SSH authentication logs, identifying suspicious authentication patterns with configurable rule-based checks, viewing findings in a Streamlit dashboard, and exporting analysis reports.
+SentinelLite reads exported event logs, groups related login attempts and flags suspicious patterns for review. Use the Streamlit dashboard to filter events and download reports, or run the Python command-line analyzer for a quick summary.
 
-> **Project scope:** SentinelLite is a learning and portfolio project. Its alerts are heuristic indicators that require analyst review; they are not proof of compromise and do not replace an endpoint detection or SIEM platform.
+> SentinelLite is a learning and portfolio project. An alert is a lead to investigate. A shared IP address, scheduled task or mistyped password can also trigger a rule.
 
-## Features
+## Quick start
 
-- **Linux authentication log parsing** — extracts timestamps, hostnames, process information, event types, usernames, and source IP addresses from supported SSH authentication messages.
-- **Rule-based SSH detections** — flags repeated failed logins, successful logins following repeated failures, and invalid-username activity.
-- **Interactive dashboard** — displays event totals, authentication analytics, source IP activity, security alerts, and event records.
-- **Filtering** — filter alert views by severity and authentication events by event type and source IP.
-- **SQLite persistence** — stores scan history, parsed events, and alerts in a local SQLite database.
-- **CSV exports** — download authentication events and security alerts.
-- **HTML incident report** — generate a formatted report containing the event summary, findings, evidence, and analyst notice. The HTML report can be printed or saved as PDF from a browser.
-- **Automated tests** — tests are provided for threat detection, database persistence, and report generation.
-
-## Detection rules
-
-The current detection engine uses these default rules:
-
-| Rule | Current condition | Severity |
-|---|---|---|
-| Possible SSH brute-force activity | At least 5 failed SSH logins from one source IP within a 10-minute window | High |
-| Successful login after repeated failures | A successful login follows at least 3 failed logins from the same source IP within the 10-minute window | High |
-| Invalid username activity | One or more invalid-username events are observed from a source IP | Medium |
-
-The thresholds are configurable through the `detect_threats()` function. These rules are intentionally simple for demonstration and should be tuned and validated before use in any operational environment. In particular, a shared source IP, NAT, automation, or legitimate user error can produce false positives.
-
-## Project structure
-
-```text
-SentinelLite/
-├── analyzer/
-│   ├── __init__.py
-│   ├── parser.py
-│   ├── detector.py
-│   ├── database.py
-│   └── reporter.py
-├── data/
-│   └── sample_auth.log
-├── tests/
-│   ├── test_detector.py
-│   ├── test_database.py
-│   └── test_reporter.py
-├── reports/
-├── app.py
-├── main.py
-├── requirements.txt
-├── .gitignore
-└── README.md
-```
-
-The SQLite database (`sentinellite.db`) is created locally when the application runs and should not be committed to the repository.
-
-## Requirements
-
-- Python 3
-- `pip`
-- Windows, Linux, or macOS
-
-The project uses Python's built-in `sqlite3`, `re`, `ipaddress`, and other standard-library modules. Third-party application dependencies are listed in `requirements.txt`.
-
-## Installation
-
-### 1. Clone the repository
+Clone the repository and open the project folder.
 
 ```bash
-git clone https://github.com/<your-github-username>/SentinelLite.git
+git clone https://github.com/Dodo001-ctrl/-SentinelLite.git SentinelLite
 cd SentinelLite
 ```
 
-Replace `<your-github-username>` with your GitHub username.
+Create and activate a Python virtual environment using the commands for your system.
 
-### 2. Create and activate a virtual environment
-
-**Windows PowerShell:**
+**Windows PowerShell**
 
 ```powershell
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
 ```
 
-**Linux / macOS:**
+**Linux or macOS**
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 ```
 
-### 3. Install dependencies
+Install the dependencies and start the dashboard.
 
 ```bash
 python -m pip install -r requirements.txt
-```
-
-## Run SentinelLite
-
-### Launch the dashboard
-
-```bash
 python -m streamlit run app.py
 ```
 
-Streamlit prints a local URL in the terminal (usually `http://localhost:8501`). The dashboard uses `data/sample_auth.log` by default. You can also upload a `.log` or `.txt` authentication log through the sidebar.
+Open the local URL printed in the terminal, usually [localhost:8501](http://localhost:8501). The dashboard starts with [a synthetic SSH log](data/sample_auth.log). You can try the filters and reports before uploading a file.
 
-### Run the command-line analyzer
+### What the sample shows
 
-From the project root:
+| Parsed events | Failed logins | Successful logins | Invalid users | Alerts |
+|---:|---:|---:|---:|---:|
+| 8 | 6 | 1 | 1 | 3 |
+
+The first six login attempts fail from the same IP address. A successful login follows, triggering a second high-severity alert. An invalid username from another IP generates the third alert.
+
+## Supported logs
+
+Upload one file at a time through the sidebar. For text exports, use UTF-8 or UTF-16 with a byte order mark.
+
+| Source | Input | What SentinelLite reads |
+|---|---|---|
+| Linux syslog | `auth.log`, `secure`, `syslog`, `messages` or equivalent text | Traditional or ISO timestamps, hostname, process, optional PID and message |
+| Linux systemd journal | JSON Lines from `journalctl -o json` | Journal timestamps, hostnames, process details and text messages |
+| Windows Event Viewer | `.evtx` or `.xml` | Provider, channel, event ID, computer, timestamp and available event data |
+| Windows CSV | English Event Viewer or compatible PowerShell `.csv` exports | Event ID, timestamp, provider and available account and network fields |
+
+### Linux
+
+The parser recognizes SSH login attempts, invalid SSH usernames, PAM authentication failures, session opens and closes, sudo commands, kernel messages and systemd service events. Other messages with a supported syslog prefix appear as general system events.
+
+To analyze a binary systemd journal, export it as one JSON object per line.
+
+```bash
+journalctl --no-pager -o json > journal.jsonl
+python main.py journal.jsonl
+```
+
+For traditional syslog entries that omit the year, select the correct year in the sidebar or pass `--year` on the command line.
+
+### Windows
+
+In Event Viewer, open **Windows Logs**, select **Security**, **System** or **Application**, then choose **Save All Events As**. Use EVTX or XML to preserve structured fields. Binary EVTX parsing requires `python-evtx`, included in `requirements.txt`.
+
+SentinelLite assigns these labels to recognized Windows Security Auditing events.
+
+| Event ID | Event |
+|---|---|
+| 4624 | Successful login |
+| 4625 | Failed login |
+| 4634, 4647 | Logoff |
+| 4672 | Special privileges assigned |
+| 4688 | Process created |
+| 4720, 4726 | User account created or deleted |
+| 4740 | User account locked out |
+
+Other providers and unrecognized IDs appear as general Windows events. A matching event ID from an unrelated provider does not trigger a login alert.
+
+**CSV dates and fields.** The reader accepts English headers such as `Date and Time` and `Event ID`, or `TimeCreated` and `Id`. For login classification, include the source or provider. For dates such as `15/12/2026`, select **CSV uses day/month/year** or pass `--day-first`. Slash-separated dates default to month/day/year.
+
+## Detection rules
+
+The detector groups SSH and Windows login attempts separately by source IP. Events without a valid source IP remain visible in the event table and are excluded from IP-based rules.
+
+| Rule | Default trigger | Severity |
+|---|---|---|
+| Possible SSH or Windows brute force | At least 5 failed logins from the same IP within 10 minutes | High |
+| Successful login after repeated failures | A successful login follows at least 3 failures from the same IP within 10 minutes | High |
+| Invalid SSH username activity | At least 1 invalid-username event from an IP, grouped for the scan | Medium |
+
+The login rules group by IP and platform. They can correlate attempts involving different accounts or hosts. Review the usernames, hosts and timestamps before drawing conclusions. PAM failures appear separately to avoid counting the same SSH attempt twice.
+
+To tune the rules, change the `failed_threshold`, `correlation_threshold` and `window_minutes` arguments to [`detect_threats()`](analyzer/detector.py).
+
+## Command-line usage
+
+Run the bundled example from the project root.
 
 ```bash
 python main.py data/sample_auth.log --year 2026
 ```
 
-The `--year` argument supplies the year for syslog timestamps that do not include one. Use the year appropriate to the log being analyzed.
+For your own exports, replace the paths below with your filenames.
+
+```bash
+python main.py auth.log --year 2026
+python main.py Security.evtx
+python main.py System.xml
+python main.py Security.csv --day-first
+```
+
+The CLI prints parsed and skipped record counts, an event summary, individual events and alerts. Timestamps with an explicit offset are converted to UTC. Timestamps without an offset keep their original local time.
+
+## Dashboard and exports
+
+- **Overview** shows event totals, login counts, alert severity, event distribution and the most active source IPs.
+- **Filters** narrow alerts by severity and events by type or source IP. Select **No source IP** to inspect local activity.
+- **Scan history** stores scan summaries, events and alerts in a local SQLite database.
+- **CSV downloads** contain the full event or alert list for the current scan, including rows hidden by dashboard filters.
+- **HTML incident reports** summarize the scan, findings and event details. Open a report in a browser and choose **Print → Save as PDF** for a PDF copy.
+
+## Project files
+
+| File | Purpose |
+|---|---|
+| [app.py](app.py) | Streamlit dashboard, uploads, filters and downloads |
+| [main.py](main.py) | Command-line analyzer |
+| [analyzer/parser.py](analyzer/parser.py) | Linux and Windows log parsing |
+| [analyzer/detector.py](analyzer/detector.py) | Login correlation and alert rules |
+| [analyzer/database.py](analyzer/database.py) | SQLite storage and scan history |
+| [analyzer/reporter.py](analyzer/reporter.py) | HTML report generation |
+| [requirements.txt](requirements.txt) | Streamlit, pandas and python-evtx |
+| [tests/](tests/) | Detection, database and report tests |
 
 ## Run tests
-
-Run the test suite from the project root:
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-The repository includes tests for the detection engine, SQLite persistence, and HTML report generation. The output from your local test run is the authoritative test result for your current checkout.
+## Limitations and data handling
 
-## Sample data and safe testing
-
-`data/sample_auth.log` contains synthetic SSH authentication events for testing. The addresses `203.0.113.10` and `198.51.100.25` are documentation/example IP addresses; they are not intended to identify real hosts.
-
-Only analyze logs that you own or are authorized to handle. Authentication logs may contain usernames, IP addresses, hostnames, and other sensitive operational details. Review and sanitize real logs before sharing them or committing them to a public repository.
-
-## Reports
-
-The dashboard provides downloads for:
-
-- Authentication events (CSV)
-- Security alerts (CSV)
-- Security incident analysis (HTML)
-
-To create a PDF copy, download the HTML report, open it in a browser, choose **Print**, and select **Save as PDF**. The report's findings are rule-based indicators and should be investigated before being treated as confirmed incidents.
-
-## Current limitations
-
-- The project currently focuses on supported Linux SSH authentication log patterns; it is not a universal log parser.
-- Analysis is initiated by uploading a log file or using the bundled sample; this is not continuous real-time monitoring.
-- Detection is rule-based and may produce false positives or miss activity that does not match the implemented patterns.
-- The dashboard is intended for local demonstration and does not currently provide multi-user authentication or role-based access control.
-- The HTML report is generated for analysis and review, not as a certified forensic evidence package.
+- SentinelLite analyzes uploaded files or the sample log. It does not collect live events.
+- The dashboard loads each file into memory. For large logs, export a smaller time range first.
+- Localized CSV headers, legacy Windows `.evt` files and compressed logs require conversion. CSV exports may omit the source IP or target account.
+- The dashboard is designed for local use and has no built-in user authentication or role management.
+- Only analyze logs you are authorized to handle. The local `sentinellite.db` database, logs and exported reports can contain usernames, IP addresses and hostnames. Keep them out of public commits unless sanitized.
 
 ## Roadmap
 
-Potential future improvements include:
-
-- Broader Linux authentication-log coverage and parser tests
-- Additional detection rules and configurable thresholds in the dashboard
-- Investigation context and richer alert evidence
-- Improved scan-history browsing and report retrieval
-- More comprehensive input validation and error handling
-- Optional time-series and trend analysis
-
-## License
-
-Choose and add a license before publishing the repository. Do not add a license unless you are comfortable granting the permissions it describes.
+- Add parser regression tests for Linux and Windows exports.
+- Make detection thresholds adjustable in the dashboard.
+- Add event timelines and comparisons across scans.
 
 ## Author
 
-Created as a cybersecurity and Python learning project. Update this section with your preferred name and profile links before publishing.
+[Dodo001-ctrl](https://github.com/Dodo001-ctrl)

@@ -6,10 +6,9 @@ from pathlib import Path
 from datetime import datetime
 from collections import Counter
 
-from analyzer.parser import parse_auth_log_line
+from analyzer.parser import parse_log
 from analyzer.detector import detect_threats
 from analyzer.database import (
-    init_database,
     save_analysis,
     get_scan_history
 )
@@ -73,68 +72,44 @@ st.divider()
 st.sidebar.title("⚙️ Configuration")
 
 uploaded_file = st.sidebar.file_uploader(
-    "Upload authentication log",
-    type=["log", "txt"]
+    "Upload Linux or Windows events",
+    # Linux syslog, messages and secure often have no file extension.
+    help="Syslog, journalctl -o json, or Windows Event Viewer EVTX, XML or CSV"
 )
 
 log_year = st.sidebar.number_input(
-    "Log year",
+    "Year for syslog entries without a year",
     min_value=2000,
     max_value=2100,
     value=datetime.now().year,
     step=1
 )
 
-sample_path = Path(__file__).parent / "data" / "sample_auth.log"
-
-
-# -----------------------------
-# LOAD LOG DATA
-# -----------------------------
-
+day_first = False
 if uploaded_file is not None:
-
-    raw_content = uploaded_file.getvalue().decode(
-        "utf-8", errors="replace"
-    )
-
+    raw_content = uploaded_file.getvalue()
     source_name = uploaded_file.name
-
+    if source_name.lower().endswith(".csv"):
+        day_first = st.sidebar.checkbox("CSV uses day/month/year")
 else:
-
+    sample_path = Path(__file__).parent / "data" / "sample_auth.log"
     if not sample_path.is_file():
         st.error("Sample log file not found.")
         st.stop()
+    raw_content = sample_path.read_bytes()
+    source_name = sample_path.name
 
-    raw_content = sample_path.read_text(
-        encoding="utf-8", errors="replace"
-    )
+try:
+    events, skipped = parse_log(raw_content, source_name, int(log_year), day_first)
+except (ValueError, OSError) as exc:
+    st.error(f"Unable to read log: {exc}")
+    st.stop()
 
-    source_name = "sample_auth.log"
-
-
-# -----------------------------
-# PARSE LOG EVENTS
-# -----------------------------
-
-events = []
-ignored_lines = 0
-
-for line in raw_content.splitlines():
-
-    if not line.strip():
-        continue
-
-    event = parse_auth_log_line(
-        line,
-        year=int(log_year)
-    )
-
-    if event:
-        events.append(event)
-    else:
-        ignored_lines += 1
-
+if not events:
+    st.warning(f"No supported events found ({skipped} skipped). Check the file format and CSV date order.")
+    st.stop()
+if skipped:
+    st.warning(f"Skipped {skipped} unrecognized or incomplete records.")
 
 # -----------------------------
 # RUN THREAT DETECTION
@@ -145,11 +120,16 @@ alerts = detect_threats(events)
 # SAVE ANALYSIS TO SQLITE
 # -----------------------------
 
-init_database()
+# The original database API hashes a string. Keep binary uploads lossless.
+try:
+    scan_content = raw_content.decode("utf-8")
+except UnicodeDecodeError:
+    import base64
+    scan_content = "binary:" + base64.b64encode(raw_content).decode("ascii")
 
 scan_id = save_analysis(
     source_name,
-    raw_content,
+    scan_content,
     events,
     alerts
 )
@@ -160,7 +140,6 @@ event_counts = Counter(
 
 failed_count = event_counts.get("failed_login", 0)
 success_count = event_counts.get("successful_login", 0)
-invalid_count = event_counts.get("invalid_user", 0)
 
 high_alerts = sum(
     alert["severity"] == "High" for alert in alerts
@@ -173,7 +152,7 @@ high_alerts = sum(
 
 st.subheader("Security Overview")
 
-st.caption(f"Analyzing: {source_name}")
+st.text(f"Analyzing: {source_name}")
 
 col1, col2, col3, col4 = st.columns(4)
 
@@ -189,26 +168,17 @@ st.divider()
 # LOGIN ACTIVITY CHARTS
 # -----------------------------
 
-st.subheader("📊 Authentication Analytics")
+st.subheader("📊 Event Analytics")
 
 chart1, chart2 = st.columns(2)
 
 with chart1:
 
-    st.markdown("**Authentication Event Distribution**")
+    st.markdown("**Event Distribution**")
 
-    event_chart = pd.DataFrame({
-        "Event": [
-            "Failed Login",
-            "Successful Login",
-            "Invalid User"
-        ],
-        "Count": [
-            failed_count,
-            success_count,
-            invalid_count
-        ]
-    })
+    event_chart = pd.DataFrame(
+        event_counts.most_common(), columns=["Event", "Count"]
+    )
 
     st.bar_chart(
         event_chart.set_index("Event"),
@@ -220,7 +190,7 @@ with chart2:
     st.markdown("**Top Source IP Addresses**")
 
     ip_counts = Counter(
-        event["source_ip"] for event in events
+        event["source_ip"] for event in events if event["source_ip"]
     )
 
     if ip_counts:
@@ -292,7 +262,7 @@ else:
 
             st.write(f"**Timestamp:** {alert['timestamp']}")
 
-            st.write(f"**Description:** {alert['description']}")
+            st.text(alert["description"])
 
 
 st.divider()
@@ -302,53 +272,27 @@ st.divider()
 # EVENT LOG TABLE
 # -----------------------------
 
-st.subheader("📋 Authentication Event Logs")
+st.subheader("📋 Event Logs")
+st.caption("Times with an explicit offset are shown in UTC. Local times stay as recorded.")
 
 event_rows = [
     {
         "Timestamp": event["timestamp"],
+        "Platform": event["platform"],
         "Hostname": event["hostname"],
+        "Channel": event["channel"],
+        "Event ID": event["event_id"],
         "Event": event["event_type"],
         "Username": event["username"],
         "Source IP": event["source_ip"],
-        "Process": event["process"]
+        "Process / provider": event["process"],
+        "Message": event["message"]
     }
     for event in events
 ]
 
-event_df = pd.DataFrame(
-    event_rows,
-    columns=[
-        "Timestamp",
-        "Hostname",
-        "Event",
-        "Username",
-        "Source IP",
-        "Process"
-    ]
-)
-
-# -----------------------------
-# SCAN HISTORY
-# -----------------------------
-
-st.divider()
-
-st.subheader("🗄️ Analysis History")
-
-history = pd.DataFrame(get_scan_history())
-
-if not history.empty:
-
-    st.dataframe(
-        history,
-        use_container_width=True,
-        hide_index=True
-    )
-
-else:
-
-    st.info("No previous analyses found.")
+event_df = pd.DataFrame(event_rows)
+ip_labels = event_df["Source IP"].fillna("No source IP")
 
 filter_col1, filter_col2 = st.columns(2)
 
@@ -367,7 +311,7 @@ with filter_col1:
 with filter_col2:
 
     available_ips = sorted(
-        event_df["Source IP"].dropna().unique().tolist()
+        ip_labels.unique().tolist()
     )
 
     selected_ips = st.multiselect(
@@ -379,7 +323,7 @@ with filter_col2:
 
 filtered_df = event_df[
     event_df["Event"].isin(selected_types)
-    & event_df["Source IP"].isin(selected_ips)
+    & ip_labels.isin(selected_ips)
 ]
 
 
@@ -387,11 +331,33 @@ st.caption(f"Displaying {len(filtered_df)} of {len(event_df)} events.")
 
 st.dataframe(
     filtered_df,
-    use_container_width=True,
+    width="stretch",
     hide_index=True
 )
 
 
+
+# -----------------------------
+# SCAN HISTORY
+# -----------------------------
+
+st.divider()
+
+st.subheader("🗄️ Analysis History")
+
+history = pd.DataFrame(get_scan_history())
+
+if not history.empty:
+
+    st.dataframe(
+        history,
+        width="stretch",
+        hide_index=True
+    )
+
+else:
+
+    st.info("No previous analyses found.")
 
 # -----------------------------
 # DOWNLOAD REPORTS
@@ -418,11 +384,21 @@ with download3:
         mime="text/html"
     )
 
+def csv_export(frame):
+    # Log fields can contain spreadsheet formulas. Export those cells as text.
+    safe = frame.copy()
+    for column in safe.columns:
+        safe[column] = safe[column].map(
+            lambda x: "'" + x if isinstance(x, str) and x.lstrip().startswith(("=", "+", "-", "@")) else x
+        )
+    return safe.to_csv(index=False).encode("utf-8")
+
+
 with download1:
 
     st.download_button(
         "Download Event Report (CSV)",
-        data=event_df.to_csv(index=False).encode("utf-8"),
+        data=csv_export(event_df),
         file_name="sentinellite_events.csv",
         mime="text/csv"
     )
@@ -433,7 +409,7 @@ with download2:
 
     st.download_button(
         "Download Security Alerts (CSV)",
-        data=alert_df.to_csv(index=False).encode("utf-8"),
+        data=csv_export(alert_df),
         file_name="sentinellite_alerts.csv",
         mime="text/csv"
     )
@@ -450,5 +426,5 @@ st.caption(
 )
 
 st.caption(
-    f"Unrecognized non-empty log lines: {ignored_lines}"
+    f"Skipped records: {skipped}"
 )
